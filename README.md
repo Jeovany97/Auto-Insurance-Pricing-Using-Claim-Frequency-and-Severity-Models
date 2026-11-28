@@ -57,10 +57,6 @@ run_all.sh                  runs everything in order (about 15 minutes, about 3 
 * **Cap, do not delete, large claims.** Claims are capped at EUR 100,000 for the Gamma GLM; the excess comes back through a single multiplicative large loss load with a bootstrap interval.
 * **Honest uncertainty.** Bootstrap intervals on all headline test metrics; credibility flags (fewer than 100 claims) on segment tables; parameter uncertainty intervals on example premiums.
 
-## What the project does not show
-
-Pure premium is not a price (no expenses, profit, reinsurance, trend or development). Relativities are associations in one unidentified portfolio and period. Bonus malus partly reflects past claims. See Sections 8 and 9 of the report for the full list, including French market context and restrictions on rating factors.
-
 ## Reproducing
 
 ```
