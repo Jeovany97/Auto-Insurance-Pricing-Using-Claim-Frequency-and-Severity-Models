@@ -1,0 +1,8 @@
+"Model","Set","dev","gini","Improvement_vs_constant_pct","Parameters"
+"Banded GLM (selected structure)","validation",32420.7753296873,0.293123538568996,4.74097962990966,61
+"GLM with splines","validation",32379.2150361099,0.298156861652802,4.86309246688603,57
+"GLM with splines + age x BM interaction","validation",32311.2516194984,0.302531540188606,5.06278320289011,113
+"Banded GLM (selected structure)","test",32614.928700168,0.29640877182259,4.8873854080534,61
+"GLM with splines","test",32593.3626120452,0.3007618836838,4.95027706870159,57
+"GLM with splines + age x BM interaction","test",32480.2779058109,0.308031621172872,5.28005801592317,113
+"Gradient boosting","test",32275.3700111825,0.318043687457106,5.87761644653657,NA

@@ -1,0 +1,4 @@
+"Layer","Actual","Expected","AE","Note"
+"Attritional (capped at 100k)",10118446.5,9744479.86623939,1.03837728015184,""
+"Large-loss layer (above 100k)",798778.17,2439180.03045367,0.327478152504976,"Load used 0.250 (95% interval 0.086-0.522); test data imply 0.079"
+"Total",10917224.67,12183659.8966931,0.896054614341557,""

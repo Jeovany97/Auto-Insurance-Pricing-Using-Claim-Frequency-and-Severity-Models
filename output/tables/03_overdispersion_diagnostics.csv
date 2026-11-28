@@ -1,0 +1,14 @@
+"Diagnostic","Value"
+"Pearson dispersion (Poisson GLM, train)",1.71397472111471
+"Cameron-Trivedi slope (alpha)",0.635372228119858
+"Cameron-Trivedi t-stat",1.72603195031593
+"Cameron-Trivedi one-sided p-value",0.0421708324471299
+"NB theta (size)",1.31385070670341
+"Implied NB alpha = 1/theta",0.761121484273587
+"LR test Poisson vs NB: statistic",229.783161474086
+"LR test p-value (boundary-adjusted)",3.32354490097828e-52
+"Zero-claim share: observed",0.963153431089369
+"Zero-claim share: Poisson expects",0.962456681691366
+"Zero-claim share: NB expects",0.963285064707066
+"Pearson dispersion, policies with exposure >= 0.25 only",1.08503182686216
+"Share of Pearson statistic from worst 100 policies",0.235902904895359

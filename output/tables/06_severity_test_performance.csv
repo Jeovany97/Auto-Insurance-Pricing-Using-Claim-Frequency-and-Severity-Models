@@ -1,0 +1,3 @@
+"Model","Gamma_deviance","Weighted_MSE","Expected_capped_cost","Actual_capped_cost","Deviance_improvement_pct","Dev_impr_lo","Dev_impr_hi","MSE_improvement_pct","MSE_impr_lo","MSE_impr_hi"
+"Constant severity",7332.37795560853,30957966.5748254,9718416.15352178,10118446.5,0,NA,NA,0,NA,NA
+"Gamma GLM",7312.15258649053,30936317.6945061,9711789.54502249,10118446.5,0.275836423605647,-1.21104408018357,1.89960826203123,0.0699299169633072,-0.198231882415529,0.385846271291542

@@ -1,0 +1,225 @@
+---
+title: "Stage 2 - Exploratory Data Analysis with Actuarial Metrics"
+subtitle: "French motor third-party liability (freMTPL2)"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    code_folding: hide
+    self_contained: true
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = TRUE, message = FALSE, warning = FALSE, fig.width = 9, fig.height = 5)
+source("R/00_setup.R"); library(patchwork)
+dat   <- readRDS(file.path(P$clean, "policy_level.rds"))
+claims <- read.csv(file.path(P$clean, "claims_level.csv")) |> mutate(IDpol = as.character(IDpol))
+train <- dat |> filter(set == "train")
+```
+
+**Scope note.** Segment exploration uses the **training set only** (`r format(nrow(train), big.mark=",")` policies), so that no
+modelling decision is informed by the validation or test data. The first table is the whole portfolio for reference.
+
+**Definitions** (all amounts in EUR):
+
+| Metric | Formula |
+|---|---|
+| Claim frequency | claims / exposure (years) |
+| Average severity | total claim amount / number of claims |
+| Pure premium | total claim amount / exposure (expected claim cost per policy-year) |
+
+Severity and pure premium are shown both *uncapped* and with each claim *capped at EUR `r format(LARGE_CAP, big.mark=",", scientific=FALSE)`*; the
+capped versions are far more stable and are the basis for modelling (Stage 4 explains how the excess is handled, not discarded).
+
+## 1. Portfolio-level metrics
+
+```{r portfolio}
+kpi <- function(d) data.frame(
+  Policies = nrow(d), Exposure_years = sum(d$Exposure), Claims = sum(d$ClaimNb),
+  Frequency = sum(d$ClaimNb) / sum(d$Exposure),
+  Severity = sum(d$loss_total) / sum(d$n_claims_sev),
+  Severity_capped = sum(d$loss_capped) / sum(d$n_claims_sev),
+  Pure_premium = sum(d$loss_total) / sum(d$Exposure),
+  Pure_premium_capped = sum(d$loss_capped) / sum(d$Exposure),
+  Zero_claim_share = mean(d$ClaimNb == 0))
+port <- rbind(cbind(Data = "Full portfolio", kpi(dat)), cbind(Data = "Training set", kpi(train)))
+write.csv(port, file.path(P$tab, "02_portfolio_kpis.csv"), row.names = FALSE)
+knitr::kable(port, digits = c(0, 0, 0, 0, 4, 0, 0, 1, 1, 4), format.args = list(big.mark = ","))
+```
+
+Roughly 1 in 14 policy-years produces a claim, an average claim costs about EUR 2,300, and the market-level
+pure premium is therefore around EUR 170 per policy-year. About 96% of policies have no claim at all.
+The gap between the capped and uncapped severity is the first sign that a handful of very large claims matter.
+
+## 2. Segment tables
+
+`seg_table()` returns one row per level with exposure, claim count, frequency (with an exact 95% Poisson interval),
+severity, pure premium, and a **credibility flag**: levels with fewer than 100 claims are marked because their
+observed rates are dominated by noise and should not be over-interpreted.
+
+```{r seg}
+seg_table <- function(d, var) {
+  d |> group_by(Level = .data[[var]]) |>
+    summarise(Policies = n(), Exposure = sum(Exposure), Claims = sum(ClaimNb),
+              Loss_capped = sum(loss_capped), Loss_total = sum(loss_total),
+              Sev_claims = sum(n_claims_sev), .groups = "drop") |>
+    mutate(Variable = var,
+           Frequency = Claims / Exposure,
+           Freq_lo = qchisq(0.025, 2 * Claims) / 2 / Exposure,
+           Freq_hi = qchisq(0.975, 2 * (Claims + 1)) / 2 / Exposure,
+           Severity = Loss_total / pmax(Sev_claims, 1),
+           Severity_capped = Loss_capped / pmax(Sev_claims, 1),
+           Pure_premium_capped = Loss_capped / Exposure,
+           Pure_premium = Loss_total / Exposure,
+           Credibility = ifelse(Claims < 100, "LOW (<100 claims)", "ok")) |>
+    relocate(Variable)
+}
+vars <- c("DrivAgeBand","VehAgeBand","BMBand","VehPowerF","VehGas","VehBrand","Area","Region")
+seg_all <- bind_rows(lapply(vars, function(v) seg_table(train, v) |> mutate(Level = as.character(Level))))
+write.csv(seg_all, file.path(P$tab, "02_segment_metrics_train.csv"), row.names = FALSE)
+show <- function(v) knitr::kable(seg_all |> filter(Variable == v) |>
+  select(Level, Policies, Exposure, Claims, Frequency, Severity_capped, Pure_premium_capped, Credibility),
+  digits = c(0,0,0,0,4,0,1,0), format.args = list(big.mark = ","))
+```
+
+### Driver age
+```{r t1}
+show("DrivAgeBand")
+```
+### Vehicle age
+```{r t2}
+show("VehAgeBand")
+```
+### Bonus-malus (50 = maximum bonus, 100 = neutral, >100 = malus)
+```{r t3}
+show("BMBand")
+```
+### Region
+```{r t4}
+show("Region")
+```
+
+## 3. Graphs
+
+### 3a. Claim frequency by driver age (exposure-weighted, with credibility band)
+
+```{r g_age, fig.height=6}
+age <- train |> mutate(Age = pmin(DrivAge, 85)) |> group_by(Age) |>
+  summarise(Exposure = sum(Exposure), Claims = sum(ClaimNb), .groups = "drop") |>
+  mutate(Freq = Claims / Exposure, lo = qchisq(.025, 2*Claims)/2/Exposure,
+         hi = qchisq(.975, 2*(Claims+1))/2/Exposure)
+sc <- max(age$Freq) / max(age$Exposure)
+p <- ggplot(age, aes(Age)) +
+  geom_col(aes(y = Exposure * sc), fill = "grey85") +
+  geom_ribbon(aes(ymin = lo, ymax = hi), fill = "#2b6cb0", alpha = .2) +
+  geom_line(aes(y = Freq), colour = "#2b6cb0", linewidth = 1) + geom_point(aes(y = Freq), colour = "#2b6cb0", size = 1.3) +
+  scale_y_continuous("Claim frequency (claims per policy-year)", labels = percent_format(accuracy = 1),
+                     sec.axis = sec_axis(~ . / sc, "Exposure (policy-years, grey bars)", labels = comma)) +
+  labs(title = "Claim frequency by driver age", subtitle = "Ribbon = 95% Poisson interval. Ages 85+ pooled. Young and very old ages have little exposure, so intervals widen.", x = "Driver age")
+save_fig(p, "02_frequency_by_driver_age.png"); p
+```
+
+Frequency is very high for the youngest drivers (about 34% at age 18, falling to about 7% by age 30) and is then
+roughly flat. There is a faint hint of an uptick from the late 70s, but the intervals there are wide and overlap the plateau,
+so the data do **not** establish a "U-shaped" age curve. The steep, non-linear young-driver effect is the reason age is
+banded rather than entered as a straight line. Note also that the severity of the 71+ band is higher (see the table above),
+a reminder that frequency and severity can move differently with the same variable.
+
+### 3b. Claim frequency and pure premium by bonus-malus and vehicle age
+
+```{r g_bm, fig.height=4.6}
+mk <- function(v, ttl) {
+  d <- seg_all |> filter(Variable == v) |> mutate(Level = factor(Level, levels = Level))
+  ggplot(d, aes(Level, Frequency)) +
+    geom_col(fill = "#2b6cb0", alpha = .85) + geom_errorbar(aes(ymin = Freq_lo, ymax = Freq_hi), width = .25) +
+    scale_y_continuous(labels = percent_format(accuracy = 1)) + labs(title = ttl, x = NULL, y = "Frequency")
+}
+p <- mk("BMBand", "Frequency by bonus-malus band") + mk("VehAgeBand", "Frequency by vehicle age band")
+save_fig(p, "02_frequency_bm_vehage.png", w = 11, h = 4.6); p
+```
+
+Bonus-malus is the strongest single rating signal: policyholders with a malus (above 100) claim far more than those at the maximum bonus.
+Part of this is genuine risk and part is the mechanism itself (BM moves *because of* past claims), a point revisited in the report.
+
+### 3c. Severity distribution: right-skewed, heavy-tailed
+
+```{r g_sev, fig.height=5}
+p1 <- ggplot(claims, aes(ClaimAmount)) + geom_histogram(bins = 60, fill = "#c05621", alpha = .85) +
+  scale_x_log10(labels = comma) + geom_vline(xintercept = LARGE_CAP, linetype = 2) +
+  annotate("text", x = LARGE_CAP, y = Inf, label = "EUR 100k cap", hjust = -0.1, vjust = 2, size = 3.2) +
+  labs(title = "Claim amounts (log scale)", x = "Claim amount, EUR", y = "Claims")
+cs <- sort(claims$ClaimAmount); n <- length(cs)
+qq <- data.frame(Top_share = c(.001,.005,.01,.05,.10)) |>
+  mutate(Share_of_cost = sapply(Top_share, function(s) sum(tail(cs, ceiling(s * n))) / sum(cs)))
+p2 <- ggplot(qq, aes(factor(percent(Top_share, accuracy = .1), levels = percent(Top_share, accuracy = .1)), Share_of_cost)) +
+  geom_col(fill = "#c05621", alpha = .85) + geom_text(aes(label = percent(Share_of_cost, accuracy = 1)), vjust = -.4) +
+  scale_y_continuous(labels = percent_format(), limits = c(0, 1)) +
+  labs(title = "Share of total claim cost from the largest claims", x = "Largest x% of claims", y = "Share of cost")
+p <- p1 + p2; save_fig(p, "02_severity_distribution.png", w = 11, h = 4.8); p
+knitr::kable(data.frame(Statistic = c("Mean","Median","90th pct","99th pct","99.9th pct","Maximum"),
+  EUR = c(mean(cs), median(cs), quantile(cs,.9), quantile(cs,.99), quantile(cs,.999), max(cs))), digits = 0,
+  format.args = list(big.mark = ","))
+```
+
+The mean claim is roughly twice the median, and the top 1% of claims account for a large share of total cost.
+These are *not* data errors: in third-party liability, bodily-injury claims are rare and very expensive. Deleting
+them would understate the premium the insurer actually needs, so Stage 4 models them explicitly.
+
+A mean-excess check (average amount by which claims exceed a threshold) rising with the threshold confirms a heavy tail:
+
+```{r mef}
+th <- c(1000, 2000, 5000, 10000, 25000, 50000, 100000)
+knitr::kable(data.frame(Threshold = th, Claims_above = sapply(th, function(t) sum(cs > t)),
+  Mean_excess = sapply(th, function(t) mean(cs[cs > t] - t))), digits = 0, format.args = list(big.mark = ","))
+```
+
+### 3d. Geographic risk (region)
+
+```{r g_reg, fig.height=6.2}
+d <- seg_all |> filter(Variable == "Region") |> arrange(Frequency) |> mutate(Level = factor(Level, levels = Level))
+p <- ggplot(d, aes(Level, Frequency, fill = Credibility)) + geom_col() +
+  geom_errorbar(aes(ymin = Freq_lo, ymax = Freq_hi), width = .3) + coord_flip() +
+  geom_hline(yintercept = sum(train$ClaimNb) / sum(train$Exposure), linetype = 2) +
+  scale_fill_manual(values = c(ok = "#2b6cb0", `LOW (<100 claims)` = "#a0aec0")) +
+  scale_y_continuous(labels = percent_format(accuracy = 1)) +
+  labs(title = "Claim frequency by region", subtitle = "Dashed line = portfolio average; grey = fewer than 100 claims (interpret with care)", x = NULL, y = "Frequency")
+save_fig(p, "02_frequency_by_region.png", h = 6.2); p
+```
+
+```{r g_reg2, fig.height=5.5}
+d <- seg_all |> filter(Variable == "Region") |> arrange(Pure_premium_capped) |> mutate(Level = factor(Level, levels = Level))
+p <- ggplot(d, aes(Level, Pure_premium_capped, fill = Credibility)) + geom_col() + coord_flip() +
+  scale_fill_manual(values = c(ok = "#2f855a", `LOW (<100 claims)` = "#a0aec0")) +
+  labs(title = "Capped pure premium by region (EUR per policy-year)", x = NULL, y = "EUR per policy-year")
+save_fig(p, "02_pure_premium_by_region.png", h = 5.5); p
+```
+
+Regional differences exist but several regions are small (grey bars). A regional ranking built on a few dozen claims
+would mostly reflect chance, which is why the GLM will estimate regional effects jointly with the other variables rather than from these raw one-way averages.
+
+### 3e. Two-way view: driver age x bonus-malus
+
+```{r g_heat, fig.height=4.6}
+h <- train |> group_by(DrivAgeBand, BMBand) |> summarise(E = sum(Exposure), C = sum(ClaimNb), .groups = "drop") |>
+  mutate(Freq = ifelse(C >= 30, C / E, NA))
+p <- ggplot(h, aes(BMBand, DrivAgeBand, fill = Freq)) + geom_tile(colour = "white") +
+  geom_text(aes(label = ifelse(is.na(Freq), "", percent(Freq, accuracy = .1))), size = 3) +
+  scale_fill_gradient(low = "#ebf8ff", high = "#c53030", na.value = "grey92", labels = percent_format()) +
+  labs(title = "Frequency by driver age and bonus-malus", subtitle = "Blank cells have fewer than 30 claims", x = "Bonus-malus band", y = "Driver age band")
+save_fig(p, "02_heatmap_age_bm.png", h = 4.6); p
+```
+
+### 3f. Exposure distribution
+
+```{r g_exp, fig.height=3.8}
+p <- ggplot(train, aes(Exposure)) + geom_histogram(bins = 50, fill = "grey55") +
+  labs(title = "Policy exposure (years)", subtitle = "Many partial-year policies: exposure must enter the frequency model as an offset", y = "Policies")
+save_fig(p, "02_exposure_histogram.png", h = 3.8); p
+```
+
+## 4. Take-aways for modelling
+
+1. **Frequency** varies materially with driver age, bonus-malus, vehicle age and area; use a Poisson-type GLM with `log(Exposure)` as offset.
+2. **Severity** is heavily right-skewed with a few very large claims; use a Gamma GLM on *capped* claims and add an explicit **large-loss load** instead of deleting the tail.
+3. **Small groups** (several regions, extreme ages and bonus-malus levels) have too few claims for raw averages to be reliable; the GLM and the credibility flags guard against over-reading them.
+4. `Area` and `Density` carry the same information (rank correlation about 0.98), so only `Area` is used.

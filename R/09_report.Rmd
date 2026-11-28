@@ -1,0 +1,155 @@
+---
+title: "Auto Insurance Pricing Using Claim Frequency and Severity Models"
+subtitle: "Actuarial summary report: French motor third-party liability (freMTPL2)"
+output:
+  html_document:
+    toc: true
+    toc_float: true
+    self_contained: true
+    number_sections: false
+---
+
+```{r setup, include=FALSE}
+knitr::opts_chunk$set(echo = FALSE, message = FALSE, warning = FALSE)
+suppressPackageStartupMessages({library(dplyr)})
+T <- "output/tables/"; rd <- function(f) read.csv(file.path(T, f))
+fmt <- function(x, d = 0) formatC(x, format = "f", digits = d, big.mark = ",")
+pc  <- function(x, d = 1) paste0(formatC(100 * x, format = "f", digits = d), "%")
+par <- rd("08_model_parameters.csv"); parv <- function(k) as.numeric(par$Value[par$Parameter == k])
+port <- rd("05_portfolio_summary.csv"); kp <- rd("02_portfolio_kpis.csv")
+fq <- rd("06_frequency_test_performance.csv"); sv <- rd("06_severity_test_performance.csv")
+pm <- rd("06_pure_premium_test_performance.csv"); lay <- rd("06_total_loss_layers_test.csv")
+dec <- rd("06_decile_calibration_test.csv"); seg <- rd("06_segment_AE_test.csv")
+fq7 <- rd("07_frequency_comparison_test.csv"); pm7 <- rd("07_pure_premium_comparison_test.csv")
+adv <- rd("07_adverse_selection.csv"); pdiff <- rd("07_price_difference.csv"); sm7 <- rd("07b_glm_smooths_vs_gbm.csv")
+diag <- rd("03_overdispersion_diagnostics.csv"); dv <- function(s) diag$Value[grepl(s, diag$Diagnostic, fixed = TRUE)][1]
+dur <- rd("03_exposure_duration_sensitivity.csv"); eab <- rd("03_exposure_proportionality.csv")
+gap <- rd("04_severity_validation_gap.csv"); cvp <- rd("04_severity_cv_selection.csv")
+llset <- rd("04_large_loss_load_by_set.csv"); tail <- rd("04_large_claim_tail.csv")
+prof <- rd("05_example_profiles.csv"); rel <- rd("03_frequency_relativities.csv"); sig <- rd("03_frequency_variable_significance.csv")
+ind <- rd("05_independence_check.csv"); gimp <- rd("07_gbm_importance.csv")
+LL <- parv("large_loss_load")
+bm <- rel[rel$Variable == "BMBand", ]; bm_top <- bm$Relativity[bm$Level == "110+"]
+dat <- readRDS("data/clean/policy_level.rds"); trn <- dat[dat$set == "train", ]
+bm_mean <- tapply(trn$BonusMalus * trn$Exposure, trn$BMBand, sum) / tapply(trn$Exposure, trn$BMBand, sum)
+bm_coef_ratio <- unname(bm_mean["110+"] / bm_mean["50 (max bonus)"])
+```
+
+# 1. Purpose and headline answers
+
+This report estimates, for a French motor third-party liability (MTPL) portfolio of `r fmt(nrow(dat))` policies (`r fmt(port$Exposure)` policy-years, `r fmt(port$Act_claims)` claims), (1) how many claims to expect from a policyholder, (2) how expensive those claims are, and (3) the expected annual claim cost, the **pure premium**. All results below that are labelled *test* come from policies the models never saw during fitting or tuning.
+
+| Question | Answer for the portfolio | How it varies |
+|---|---|---|
+| 1. Expected claims per policy-year | `r pc(port$Act_claims / port$Exposure, 1)` (about 1 claim per `r fmt(port$Exposure / port$Act_claims, 0)` policy-years) | From about `r fmt(min(prof$Exp_claims_per_year), 3)` to `r fmt(max(prof$Exp_claims_per_year), 3)` across the six example policyholders below |
+| 2. Average cost of a claim | About EUR `r fmt(kp$Severity[1])` observed; the model uses EUR `r fmt(exp(parv("sev_intercept")))` for the base risk (claims capped at EUR 100,000) plus a `r pc(LL, 0)` large-loss load | Varies little with the rating variables: severity is hard to predict (Section 4) |
+| 3. Expected annual claim cost | EUR `r fmt(port$Avg_pure_premium_total)` per policy-year on average | From EUR `r fmt(min(prof$Pure_premium))` to EUR `r fmt(max(prof$Pure_premium))` for the example policyholders: a **`r fmt(max(prof$Pure_premium)/min(prof$Pure_premium), 0)`-fold** range |
+
+**Three findings matter most.**
+
+1. **Frequency carries nearly all the pricing information.** On test data the frequency model reduces deviance by `r fmt(fq$Improvement_pct[3], 1)`% versus a flat rate (95% interval `r fmt(fq$Improvement_lo[3], 1)`-`r fmt(fq$Improvement_hi[3], 1)`%). The severity model improves on a flat severity by `r fmt(sv$Deviance_improvement_pct[2], 1)`%, with an interval (`r fmt(sv$Dev_impr_lo[2], 1)` to `r fmt(sv$Dev_impr_hi[2], 1)`%) that includes zero.
+2. **The combined model ranks risk well and is calibrated where data are credible.** Test Gini is `r fmt(pm$Gini[3], 2)`; policies in the riskiest decile cost `r fmt(dec$Actual_PP[10]/dec$Actual_PP[1], 1)` times the least risky decile, almost exactly what the model predicted (`r fmt(dec$Expected_PP[10]/dec$Expected_PP[1], 1)` times).
+3. **Large claims are the largest source of uncertainty.** Claims above EUR 100,000 are `r pc(tail$Pct_of_claims[tail$Threshold == 1e5]/100, 2)` of claims but `r pc(tail$Pct_of_total_cost[tail$Threshold == 1e5]/100, 0)` of cost. The load that covers them rests on `r sum(llset$Claims_over_cap[llset$set != "test"])` claims, and its value differed widely between data splits.
+
+# 2. Data and treatment
+
+Source: CASdatasets `freMTPL2freq` (one row per policy) and `freMTPL2sev` (one row per claim). Claims were **aggregated to policy level before merging**, so no policy's exposure is duplicated; the merge was checked (row count and total exposure unchanged), and claim counts reconcile exactly with the claim records. Full detail is in `reports/data_quality_report.md`. Treatments:
+
+* Exposure above 1 year (`r fmt(1224)` policies, maximum 2.01) is capped at 1. Very short policies are kept; `r fmt(332)` of them contain claims, and their annualised frequency is not credible on its own.
+* Claim counts are capped at 4 in the frequency model only (8 policies; some have up to 16 claims). Their claim amounts are **not** removed from severity or loss totals.
+* Continuous rating variables are banded using fixed, a-priori cut-points (so nothing is fitted to the validation or test data). `Area` is a banded `Density` (rank correlation 0.98), so only `Area` is used.
+* Policies are split 60/20/20 into train/validation/test **by policy ID**. Base levels of categorical variables come from training exposure. The test set is used once, at the end.
+
+# 3. Claim frequency
+
+**Model.** Negative binomial GLM with log link and `log(Exposure)` as offset, so a policy insured for three months is expected to produce a quarter of the claims of an otherwise identical full-year policy. Variables: driver age, vehicle age, bonus-malus, vehicle power, brand, fuel, area and region; every one is highly significant by likelihood-ratio test (bonus-malus by far the strongest, chi-squared `r fmt(sig$LR_chisq[sig$Variable == "BMBand"])`).
+
+**Overdispersion.** A Poisson GLM has Pearson dispersion of `r fmt(dv("Pearson dispersion (Poisson GLM"), 2)` rather than 1, and the Poisson-versus-negative-binomial likelihood-ratio test is overwhelming. Poisson underpredicts policies with two claims (`r fmt(rd("03_claim_count_fit.csv")$Observed[3])` observed vs `r fmt(rd("03_claim_count_fit.csv")$Poisson_expected[3])` expected), while the negative binomial matches them (`r fmt(rd("03_claim_count_fit.csv")$NegBin_expected[3])`). The negative binomial is therefore selected. Two honest qualifications: (i) the headline dispersion is inflated by very short policies (it is `r fmt(dv("exposure >= 0.25"), 2)` for policies with exposure of at least a quarter year, and the worst 100 policies supply `r pc(dv("worst 100"), 0)` of the Pearson statistic); (ii) the two models' predicted means are almost identical (correlation above 0.9999), so the choice changes variance, standard errors and claim-count probabilities far more than prices.
+
+**A tested assumption that fails.** The offset assumes claims are proportional to exposure. Adding `log(Exposure)` as a free covariate gives a coefficient of `r fmt(dur$Value[1], 2)` (z = `r fmt(dur$Value[3], 0)`): claims grow roughly like exposure to the power `r fmt(dur$Value[4], 2)`, not 1. Annualised frequency is about `r pc(eab$Actual_freq[1], 0)` for policies under 0.1 years but `r pc(eab$Actual_freq[6], 1)` for full-year policies. This is probably policy-duration dynamics (for example policies ending after a claim) that these data cannot resolve. The offset model is retained because a pro-rata earned premium needs a pooled break-even rate per exposure-year, but it **overstates full-year frequency**: on test data, actual claims on full-year policies are only `r pc(seg$AE_claims[seg$Level == "full year"], 0)` of expected (and `r pc(seg$AE_claims[seg$Level == "<=0.25 yr"], 0)` for the shortest policies). Adding the duration term reduces dispersion to `r fmt(dur$Value[8], 2)` and moves rating coefficients modestly (median change `r fmt(dur$Value[10], 3)` on the log scale, largest `r fmt(dur$Value[9], 2)`).
+
+![](../output/figures/03_frequency_relativities.png){width=75%}
+
+Reading the relativities: after controlling for everything else, a policy in the top bonus-malus band (110+) has **`r fmt(bm_top, 1)` times** the claim frequency of one at the maximum bonus. Driver age matters mostly for the youngest drivers, but its effect is much smaller once bonus-malus is controlled for (the 18-20 band is `r fmt(rel$Relativity[rel$Variable == "DrivAgeBand" & rel$Level == "18-20"], 2)` times the 41-50 band, against more than 3 times in the raw data) because young drivers start with an unfavourable coefficient: the two variables overlap and their separate effects are partly unidentifiable.
+
+# 4. Claim severity
+
+**Model.** Gamma GLM, log link, on the average claim per policy weighted by claim count, using claims **capped at EUR 100,000**. Capping stabilises the fit: with the largest claim of EUR 4.1 million left in, the dispersion roughly doubles and coefficients move by up to `r fmt(rd("04_capped_vs_uncapped.csv")$Uncapped[2], 1)` on the log scale. The excess over the cap is *not discarded*; it returns through an explicit large-loss load (below).
+
+**Variable selection was by cross-validated deviance, not p-values.** In-sample F-tests flagged almost every variable as significant, yet the full model did *worse* out of sample than a constant. Forward selection by 5-fold cross-validation on the training set kept `r paste(setdiff(cvp$Added, "(constant)"), collapse = " and ")` and improved cross-validated deviance by only `r fmt(max(cvp$Improvement_vs_constant_pct), 1)`%. On validation, the gap versus a constant severity was `r fmt(gap$Value[1], 0)` deviance units, with a bootstrap interval of `r fmt(gap$Value[2], 0)` to `r fmt(gap$Value[3], 0)`; on test, the improvement was `r fmt(sv$Deviance_improvement_pct[2], 2)`% (interval `r fmt(sv$Dev_impr_lo[2], 1)` to `r fmt(sv$Dev_impr_hi[2], 1)`%). **Conclusion: with these variables, claim severity is statistically indistinguishable from constant.** The severity model is kept as a mild, directionally sensible adjustment (youngest and oldest drivers show higher severity), and should be read with its wide confidence intervals.
+
+**The tail.** Claim sizes are heavy-tailed: the Hill tail index above EUR 25,000 is about `r fmt(readRDS("data/clean/model_severity.rds")$hill, 1)`, so the mean is barely finite and a few claims dominate. The Gamma dispersion of `r fmt(readRDS("data/clean/model_severity.rds")$phi, 1)` (coefficient of variation squared) means a typical claim's size is very uncertain.
+
+![](../output/figures/04_severity_tail_and_layers.png){width=95%}
+
+**Large-loss load.** Load = cost above the cap divided by cost below it = `r fmt(LL, 3)`, estimated on training plus validation data (95% bootstrap interval `r fmt(parv("large_loss_load_lo95"), 2)` to `r fmt(parv("large_loss_load_hi95"), 2)`). It was `r fmt(llset$Load[llset$set == "train"], 2)`, `r fmt(llset$Load[llset$set == "valid"], 2)` and `r fmt(llset$Load[llset$set == "test"], 2)` in the train, validation and test sets. A figure that moves by a factor of 3.5 between samples drawn from the same portfolio is not a precise parameter, and any premium that depends on it inherits that uncertainty.
+
+# 5. Pure premium
+
+Pure premium per policy-year = expected claims per year x expected capped severity x (1 + large-loss load). Frequency and severity are assumed independent given the rating variables. That is an approximation: policies with two or more claims have `r pc(ind$Mean_capped_severity[ind$Count == "2+ claims"] / ind$Mean_capped_severity[ind$Count == "1 claim"] - 1, 0)` higher average severity than single-claim policies.
+
+```{r prof}
+p <- prof |> transmute(`Example policyholder` = Profile, `Claims / year` = fmt(Exp_claims_per_year, 3),
+  `P(no claim)` = pc(P_no_claim, 0), `Severity incl. load (EUR)` = fmt(Exp_severity_incl_load),
+  `Pure premium (EUR / yr)` = fmt(Pure_premium), `90% interval` = paste0(fmt(PP_lo90), " - ", fmt(PP_hi90)))
+knitr::kable(p, align = "lrrrrr")
+```
+
+The interval reflects **parameter uncertainty only** (coefficients and the large-loss load); the randomness of actual claims for a single policy is far larger. The full group tables (driver age x vehicle age, driver age x bonus-malus, and one-way tables for every variable) are in `output/tables/05_*.csv` and the Excel workbook.
+
+![](../output/figures/05_pure_premium_heatmap.png){width=80%}
+
+# 6. Validation on the held-out test set
+
+```{r val}
+t1 <- data.frame(Model = c("Frequency: NegBin GLM", "Severity: Gamma GLM", "Pure premium: NegBin x Gamma"),
+  `Improvement vs constant (%)` = c(fmt(fq$Improvement_pct[3], 2), fmt(sv$Deviance_improvement_pct[2], 2), fmt(pm$Improvement_pct[3], 2)),
+  `95% interval` = c(paste0(fmt(fq$Improvement_lo[3], 1), " to ", fmt(fq$Improvement_hi[3], 1)), paste0(fmt(sv$Dev_impr_lo[2], 1), " to ", fmt(sv$Dev_impr_hi[2], 1)),
+                     paste0(fmt(pm$Improvement_lo[3], 1), " to ", fmt(pm$Improvement_hi[3], 1))),
+  Gini = c(fmt(fq$Gini[3], 3), "n/a", fmt(pm$Gini[3], 3)), check.names = FALSE)
+knitr::kable(t1, align = "lrrr")
+```
+
+*Deviances are Poisson, Gamma and Tweedie (power `r fmt(as.numeric(readLines("output/tables/04_implied_tweedie_p.txt")), 2)`, implied by the severity dispersion) respectively. Intervals are 95% policy-level bootstrap.* The pure-premium improvement looks small (about `r fmt(pm$Improvement_pct[3], 0)`%) because individual annual losses are dominated by chance; the Gini and the decile chart show the model separates risk effectively.
+
+![](../output/figures/06_decile_actual_vs_expected.png){width=80%}
+
+**Calibration.** In aggregate the model slightly under-predicts capped losses (A/E `r fmt(pm$AE[3], 2)`). Across deciles, `r sum(dec$AE_lo <= 1 & dec$AE_hi >= 1)` of 10 bootstrap intervals include 1, so most of the wobble between `r fmt(min(dec$AE), 2)` and `r fmt(max(dec$AE), 2)` is sampling noise. Not all of it: decile 5 is over-predicted beyond noise (A/E `r fmt(dec$AE[5], 2)`, interval `r fmt(dec$AE_lo[5], 2)`-`r fmt(dec$AE_hi[5], 2)`). Of the `r sum(seg$Credible)` segments with at least 100 test claims, `r sum(seg$Credible & seg$AE_capped_loss > 0.8 & seg$AE_capped_loss < 1.2)` have capped-loss A/E within 0.8-1.2. The misses are (i) the exposure-duration segments of Section 3, and (ii) a few other segments: the 70-79 bonus-malus band has capped-loss A/E `r fmt(seg$AE_capped_loss[seg$Level == "70-79"], 2)` although its claim-count A/E is only `r fmt(seg$AE_claims[seg$Level == "70-79"], 2)`, so the shortfall is in severity (a few expensive claims), not frequency. With roughly 50 segments checked, a few misses are expected by chance; this one is worth monitoring rather than acting on.
+
+**Total loss including large claims.** Actual/expected is `r fmt(lay$AE[1], 2)` for the capped layer but only `r fmt(lay$AE[2], 2)` for the layer above EUR 100,000, so total A/E is `r fmt(lay$AE[3], 2)`. This is not evidence the model is wrong in the usual sense: the test set happened to contain few large claims (the load the test data would have implied is `r fmt(llset$Load[llset$set == "test"], 2)`, inside the bootstrap range). It does illustrate that a one-year result can be 10% away from expectation purely because of a handful of claims.
+
+# 7. Do more complex models pay off?
+
+Two alternatives were tested against the same test set: a **Tweedie GLM** (one model for pure premium) and a **gradient boosting machine** for frequency (Poisson, exposure offset, tuned on validation only) combined with the same severity model.
+
+```{r adv}
+a <- data.frame(Model = pm7$Model, `Improvement vs constant (%)` = fmt(pm7$Improvement_pct, 2), Gini = fmt(pm7$Gini, 3),
+  `Gini minus frequency x severity GLM` = ifelse(is.na(pm7$Gini_diff_lo) | pm7$Gini_diff_vs_GLM == 0, "-", paste0(fmt(pm7$Gini_diff_vs_GLM, 3), " (", fmt(pm7$Gini_diff_lo, 3), " to ", fmt(pm7$Gini_diff_hi, 3), ")")), check.names = FALSE)
+knitr::kable(a, align = "lrrr")
+```
+
+* **Tweedie GLM:** no meaningful gain over the two-part GLM (Gini difference interval includes zero). It is simpler (one model) but loses the frequency/severity decomposition that makes the results explainable, so it is a reasonable cross-check rather than a replacement.
+* **Gradient boosting on frequency:** a real but modest gain. Test frequency deviance improves by `r fmt(fq7$Improvement_pct[3], 1)`% versus `r fmt(fq7$Improvement_pct[2], 1)`% for the GLM; the frequency Gini rises from `r fmt(fq7$Gini[2], 3)` to `r fmt(fq7$Gini[3], 3)`. The most important variable is bonus-malus (`r fmt(gimp$rel.inf[1], 0)`% of influence), then region and driver age.
+* **How much of that can the GLM capture?** A GLM with smooth (spline) effects barely closes the gap (`r fmt(sm7$Improvement_vs_constant_pct[sm7$Model == "GLM with splines" & sm7$Set == "test"], 2)`%), but adding a driver-age by bonus-malus interaction closes roughly `r pc((sm7$Improvement_vs_constant_pct[sm7$Model == "GLM with splines + age x BM interaction" & sm7$Set == "test"] - sm7$Improvement_vs_constant_pct[sm7$Model == "Banded GLM (selected structure)" & sm7$Set == "test"]) / (sm7$Improvement_vs_constant_pct[sm7$Model == "Gradient boosting"] - sm7$Improvement_vs_constant_pct[sm7$Model == "Banded GLM (selected structure)" & sm7$Set == "test"]), 0)` of it (this check was post-hoc, run after seeing the test result, so the validation columns in `07b_glm_smooths_vs_gbm.csv` are the cleaner evidence). Much of the boosting gain is therefore interaction structure that a more carefully built GLM could absorb while staying explainable.
+
+**Business implication.** The two sets of prices correlate at `r fmt(pdiff$Value[6], 2)`, yet `r pc(pdiff$Value[4], 0)` of policies are priced more than 10% differently and `r pc(pdiff$Value[5], 0)` more than 25% differently. Where the GBM prices more than 15% above the GLM, actual losses are `r fmt(adv$AE_vs_GLM[5], 2)` times what the GLM expected; where it prices 5-15% below, actual losses are well under GLM expectation. If a competitor with the GBM kept only policies the GLM overprices, the GLM insurer's remaining book would run at an A/E of about 1.2 (this is an extreme, stylised scenario: it assumes costless, perfectly informed cherry-picking and ignores that the GBM could also be wrong out of sample). Recommendation: **use the GLM as the transparent pricing basis, enrich it with the interactions the GBM identifies, and use the GBM as a challenger model and monitoring tool**, rather than replacing an explainable tariff with a black box for a gain of about one percentage point of deviance. The case for the GBM strengthens if the insurer faces direct competition from boosted models or has volume where one point of loss-ratio accuracy is worth the governance cost.
+
+# 8. What this model cannot establish
+
+* **It is a pure premium, not a price.** No expenses, commissions, profit margin, reinsurance cost, taxes, claim-cost inflation or trend are included.
+* **Association, not causation.** Relativities describe this portfolio's experience. Bonus-malus in particular is in part *caused by* past claims, so its relativity mixes underlying risk with the mechanism; vehicle brand and region may proxy for unobserved driver behaviour.
+* **Severity is barely predictable here**, and the premium rests on a large-loss load with a very wide plausible range (`r fmt(parv("large_loss_load_lo95"), 2)`-`r fmt(parv("large_loss_load_hi95"), 2)`). A fair sensitivity range for the average pure premium is roughly EUR `r fmt(port$Exp_loss_attritional / port$Exposure * (1 + parv("large_loss_load_lo95")))` to EUR `r fmt(port$Exp_loss_attritional / port$Exposure * (1 + parv("large_loss_load_hi95")))`.
+* **The exposure offset is misspecified** for short policies (Section 3); results for partial-year policies should not be relied on and full-year frequency is probably overstated.
+* **One period, one portfolio.** The data identify neither the calendar year nor the insurer, so trend, development and changes in the book cannot be assessed. Claim amounts are as recorded and are not shown to be developed to ultimate; later development, particularly on bodily-injury claims, would raise severity.
+* **Small groups.** Several regions, extreme ages and bonus-malus bands have too few claims to price individually; the model pools them, and the credibility flags in the tables mark where observed rates should not be trusted.
+* **Dependence** between frequency and severity is ignored (Section 5).
+
+# 9. French-market context and restrictions on rating factors
+
+* **Compulsory cover and bonus-malus.** MTPL (responsabilité civile automobile) is compulsory in France, and the bonus-malus (*coefficient de réduction-majoration*) is a nationally defined scheme, not an insurer's free choice: the coefficient multiplies the tariff premium and moves with claims history. A model-derived bonus-malus relativity therefore cannot simply replace it. It can, however, test how well the mandated multiplier tracks risk. Here the model-implied difference between the top and bottom bands (about `r fmt(bm_top, 1)`x) is far larger than the ratio of the coefficients themselves (about `r fmt(bm_coef_ratio, 1)`x), suggesting that, if the mandated multiplier is applied, a large residual risk difference (roughly `r fmt(bm_top / bm_coef_ratio, 1)`x) remains for the insurer to address through other rating factors, underwriting or commercial policy. This is an inference from one dataset, to be checked against the actual regulation and the insurer's tariff.
+* **Heavy tail from bodily injury.** French third-party liability gives injured victims strong rights to compensation, and severe bodily-injury claims (including long-term care) generate the very large claims seen here. That is a structural reason for the heavy tail, and for treating the large-loss load carefully and reviewing it with reinsurance and reserving colleagues.
+* **Restrictions on rating factors.** Using gender in insurance pricing has been prohibited across the EU since December 2012 (the *Test-Achats* ruling), and this dataset does not contain it. Age and region are not banned but are sensitive: their use must be justifiable, proportionate and reviewed for unfair discrimination, including indirect effects (for example region or vehicle brand acting as a proxy for protected characteristics). Personal-data rules (GDPR) govern the data used. A real tariff would need legal, compliance and fairness review before any variable here is used, and an explanation that can be given to a regulator or a customer; this favours the GLM over a boosted model for the pricing basis.
+
+# 10. Reproducibility
+
+All code is in `R/`, run in order by `run_all.sh`. The seed (2026), the banding rules, the 100,000 cap and the 60/20/20 split are fixed in `R/00_setup.R` and `R/01_data_prep.R`. The Excel workbook (`excel/auto_pricing_dashboard.xlsx`) contains a rating calculator that reproduces the fitted GLMs with live formulas; its default selection reproduces the R result for the "mid-age driver, max bonus" example exactly.

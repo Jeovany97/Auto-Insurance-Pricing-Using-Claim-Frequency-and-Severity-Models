@@ -1,0 +1,11 @@
+"Item","Value"
+"gamma: coefficient on log(Exposure) beyond the offset",-0.375845871163223
+"gamma standard error",0.0111595303243862
+"gamma z-value",-33.679362861886
+"Implied exponent on exposure (1 + gamma)",0.624154128836777
+"Validation Poisson deviance: offset model",32420.7753296873
+"Validation Poisson deviance: with duration term",32201.9789293903
+"Pearson dispersion: offset model",1.71397472111471
+"Pearson dispersion: with duration term",1.12176347088544
+"Largest change in any rating coefficient (log scale)",0.151544999111919
+"Median absolute change in rating coefficients (log scale)",0.0154017987563804

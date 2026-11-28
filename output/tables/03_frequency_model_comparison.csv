@@ -1,0 +1,4 @@
+"Model","Parameters","Train_AIC","Valid_Poisson_deviance","Valid_loglik","Valid_total_expected","Valid_total_actual","Deviance_vs_baseline_pct"
+"Constant frequency (baseline)",1,NA,34034.3362798919,-22072.0323809143,5256.00376769702,5266,0
+"Poisson GLM",61,128506.009975891,32420.7753296873,-21265.2519058119,5256.40331471483,5266,4.74097962990966
+"Negative binomial GLM",62,128278.226814417,32420.7591375188,-21217.8211053517,5274.16169067841,5266,4.74102720588826

@@ -1,0 +1,4 @@
+"Step","Added","CV_gamma_deviance","Improvement_vs_constant_pct","Full_model_CV_deviance"
+0,"(constant)",1.27868861255069,0,1.29887887643601
+1,"DrivAgeBand",1.27485496520808,0.299810861297489,1.29887887643601
+2,"VehPowerF",1.27344383642473,0.410168361122354,1.29887887643601

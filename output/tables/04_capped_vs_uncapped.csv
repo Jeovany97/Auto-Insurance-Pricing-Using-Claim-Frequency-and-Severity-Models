@@ -1,0 +1,5 @@
+"Item","Capped_at_100k","Uncapped"
+"Gamma dispersion (CV^2 per claim)",7.21965388391387,16.2335462345445
+"Max |change| in any coefficient, log scale (capped vs uncapped)",NA,1.83455432550042
+"Median standard error of coefficients",0.077502287099066,0.116215225991068
+"Largest single claim in training data",1e+05,4075400.56

@@ -1,0 +1,4 @@
+"Model","Variables","Valid_gamma_deviance","Valid_total_expected","Valid_total_actual","Deviance_vs_baseline_pct"
+"Constant severity (baseline)",0,7185.97022278432,9692681.74343112,9986223.13,0
+"Gamma GLM (selected variables)",2,7224.70983824659,9627030.8484212,9986223.13,-0.539100695678263
+"Gamma GLM (all variables)",8,7298.98131075925,9641178.50046915,9986223.13,-1.57266290384295
